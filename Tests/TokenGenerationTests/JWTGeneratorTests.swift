@@ -70,11 +70,11 @@ struct JWTGeneratorTests {
     @Test
     func generateJWTWithCustomImplementation() throws {
         struct Content: JWTContent {
-            var header: [String: Any] {
+            var header: [String: any Sendable] {
                 ["header_key_1": "header_value_1"]
             }
 
-            var payload: [String: Any] {
+            var payload: [String: any Sendable] {
                 ["payload_key_1": "payload_value_1"]
             }
         }

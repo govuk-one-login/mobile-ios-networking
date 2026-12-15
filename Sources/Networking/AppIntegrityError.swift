@@ -1,6 +1,6 @@
 import GDSUtilities
 
-public enum AppIntegrityErrorKind: Int, GDSErrorKind {
+public enum AppIntegrityErrorKind: Int, GDSErrorKind, Sendable {
     case generic = 1001
     case intermittent = 1002
     case appIntegrityFailed = 1003

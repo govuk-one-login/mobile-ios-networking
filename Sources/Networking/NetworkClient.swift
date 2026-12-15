@@ -5,7 +5,7 @@ import Foundation
 /// `NetworkClient` is a class with one public async throwing method called `makeRequest` which handles network requests and returns `Data`.
 ///
 ///  NetworkClient wrappers need to extend NetworkClientProtocol so that the execute() on the builder goes through the makeRequest they are implementing.
-public final class NetworkClient: NetworkClientProtocol {
+public struct NetworkClient: NetworkClientProtocol {
     public var authorizationProvider: AuthorizationProvider?
     public var clientAttestationProvider: ClientAttestationProvider?
     public var dPoPProvider: DPoPProvider?
@@ -19,7 +19,7 @@ public final class NetworkClient: NetworkClientProtocol {
     #endif
     
     /// Convenience initialiser that uses the `URLSessionConfiguration.default` singleton
-    public convenience init() {
+    public init() {
         let config = URLSessionConfiguration.default
         config.requestCachePolicy = .useProtocolCachePolicy
         self.init(configuration: config)
@@ -41,7 +41,7 @@ public final class NetworkClient: NetworkClientProtocol {
     ///
     /// - Parameters:
     ///   - urlCache: The cache to store responses in.
-    public convenience init(urlCache: URLCache) {
+    public init(urlCache: URLCache) {
         let config = URLSessionConfiguration.default
         config.requestCachePolicy = .useProtocolCachePolicy
         config.urlCache = urlCache
