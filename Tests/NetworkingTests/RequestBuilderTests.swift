@@ -1,85 +1,83 @@
 import Foundation
 @testable import Networking
-import XCTest
+import Testing
 
-final class RequestBuilderTests: XCTestCase {
+struct RequestBuilderTests {
     // NetworkClient Mock
-    private final class MockNetworkClient: NetworkClientProtocol {
+    actor MockNetworkClient: NetworkClientProtocol {
         var receivedRequest: NetworkRequest?
-        
+
         func makeRequest(_ request: NetworkRequest) async throws -> Data {
             receivedRequest = request
             return Data()
         }
     }
-    
-    private var sut: RequestBuilder!
-    private var mockNetworkClient: MockNetworkClient!
-    
-    override func setUp() {
-        super.setUp()
+
+    let sut: RequestBuilder
+    let mockNetworkClient: MockNetworkClient
+
+    init() {
         mockNetworkClient = MockNetworkClient()
         sut = RequestBuilder(client: mockNetworkClient, request: URLRequest.example)
-    }
-    
-    override func tearDown() {
-        sut = nil
-        mockNetworkClient = nil
-        super.tearDown()
     }
 }
 
 extension RequestBuilderTests {
-    func test_authentication_request() {
+    @Test
+    func authentication_request() async {
         // No auth scope set by default
-        XCTAssertNil(sut.request.authScope)
-        
+        #expect(await sut.request.authScope == nil)
+
         // Make sure request has an authscope
-        let newSut = sut.withAuthentication(scope: "test_auth_scope")
-        XCTAssertEqual(newSut.request.authScope, "test_auth_scope")
+        let newSut = await sut.withAuthentication(scope: "test_auth_scope")
+        #expect(await newSut.request.authScope == "test_auth_scope")
     }
-    
-    func test_attestation_request() {
+
+    @Test
+    func attestation_request() async {
         // No auth scope set by default
-        XCTAssertFalse(sut.request.requiresClientAttestation)
-        
+        #expect(await sut.request.requiresClientAttestation == false)
+
         // Make sure request has an authscope
-        let newSut = sut.withClientAttestation()
-        XCTAssertTrue(newSut.request.requiresClientAttestation)
-        XCTAssertFalse(newSut.request.requiresDPoP)
+        let newSut = await sut.withClientAttestation()
+        #expect(await newSut.request.requiresClientAttestation)
+        #expect(await newSut.request.requiresDPoP == false)
     }
-    
-    func test_dPoP_request() {
+
+    @Test
+    func dPoP_request() async {
         // No auth scope set by default
-        XCTAssertFalse(sut.request.requiresDPoP)
-        
+        #expect(await sut.request.requiresDPoP == false)
+
         // Make sure request has an authscope
-        let newSut = sut.withDPoP()
-        XCTAssertTrue(newSut.request.requiresDPoP)
-        XCTAssertFalse(newSut.request.requiresClientAttestation)
+        let newSut = await sut.withDPoP()
+        #expect(await newSut.request.requiresDPoP)
+        #expect(await newSut.request.requiresClientAttestation == false)
     }
-    
-    func test_execute_request() async throws {
+
+    @Test
+    func execute_request() async throws {
         let data = try await sut.execute()
 
-        XCTAssertEqual(data, Data())
+        #expect(data == Data())
         // Make sure execute calls makeRequest on the NetworkClient its invoked
-        XCTAssertEqual(mockNetworkClient.receivedRequest?.urlRequest, URLRequest.example)
+        #expect(await mockNetworkClient.receivedRequest?.urlRequest == URLRequest.example)
     }
-    
-    func test_example_call() {
-        XCTAssertFalse(sut.request.requiresClientAttestation)
-        XCTAssertFalse(sut.request.requiresDPoP)
-        XCTAssertNil(sut.request.authScope)
-        
-        let requestBuilder = sut
+
+    @Test
+    func example_call() async {
+        #expect(await sut.request.requiresClientAttestation == false)
+        #expect(await sut.request.requiresDPoP == false)
+        #expect(await sut.request.authScope == nil)
+
+        let requestBuilder = await sut
             .withAuthentication(scope: "testAuth")
             .withClientAttestation()
             .withDPoP()
-        
+
         // Make sure request has all the set parameters
-        XCTAssertTrue(requestBuilder.request.requiresClientAttestation)
-        XCTAssertTrue(requestBuilder.request.requiresDPoP)
-        XCTAssertEqual(requestBuilder.request.authScope, "testAuth")
+        #expect(await requestBuilder.request.requiresClientAttestation)
+        #expect(await requestBuilder.request.requiresDPoP)
+        #expect(await requestBuilder.request.authScope == "testAuth")
     }
 }
