@@ -96,7 +96,7 @@ Requests use `.useProtocolCachePolicy`, so the server's HTTP caching headers dec
 The `URLSessionConfiguration.tlsMinimumSupportedProtocolVersion` is then set to `.TLSv12` and `.httpAdditionalHeaders` is set like so:
 
 ```swift
-configuration.httpAdditionalHeaders = ["User-Agent": UserAgent().description]
+configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current]
 ```
 
 #### SSLPinningDelegate

@@ -3,22 +3,32 @@ import Foundation
 /// MockURLProtocol
 ///
 /// Used for mocking a url response for unit testing.
-public final class MockURLProtocol: URLProtocol {
+@available(*, deprecated, message: "Use IsolatedURLProtocol with URLSession.mock(handler:) for parallel-safe Swift Testing.")
+public final class MockURLProtocol: URLProtocol, Sendable {
     enum MockURLProtocolError: String, Error {
         case noHandlerSet = "⚠️ Remember to set a handler closure when using MockURLProtocol"
     }
-    
-    public private(set) static var requests: [URLRequest] = []
-    public static var handler: (() throws -> (data: Data, response: URLResponse)) = defaultHandler
-    
-    static let defaultHandler: (() throws -> (Data, URLResponse)) = {
+
+    private static let queue = DispatchQueue(label: "MockURLProtocol-static-queue")
+    nonisolated(unsafe) private static var _requests: [URLRequest] = []
+    nonisolated(unsafe) private static var _handler: (@Sendable () throws -> (data: Data, response: URLResponse)) = defaultHandler
+
+    public static var requests: [URLRequest] { queue.sync { _requests } }
+    public static var handler: @Sendable () throws -> (data: Data, response: URLResponse) {
+        get { queue.sync { _handler} }
+        set { queue.sync { _handler = newValue} }
+    }
+
+    static let defaultHandler: (@Sendable () throws -> (Data, URLResponse)) = {
         assertionFailure(MockURLProtocolError.noHandlerSet.rawValue)
         throw MockURLProtocolError.noHandlerSet
     }
     
     public static func clear() {
-        requests = []
-        handler = defaultHandler
+        queue.sync {
+            _requests = []
+            _handler = defaultHandler
+        }
     }
     
     public override static func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -26,7 +36,7 @@ public final class MockURLProtocol: URLProtocol {
     }
     
     public override static func canInit(with request: URLRequest) -> Bool {
-        requests.append(request)
+        queue.sync { _requests.append(request) }
         return true
     }
     

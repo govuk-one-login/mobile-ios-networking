@@ -1,18 +1,17 @@
+import Foundation
 import MockNetworking
 @testable import Networking
-import XCTest
+import Testing
 
-final class NetworkClientTests: XCTestCase {
-    private var configuration: URLSessionConfiguration!
-    private var sut: NetworkClient!
+struct NetworkClientTests {
+    let configuration: URLSessionConfiguration
+    let sut: NetworkClient
 
-    private var authorizationProvider: MockAuthorizationProvider!
-    private var clientAttestationProvider: MockClientAttestationProvider!
-    private var dPoPProvider: MockDPoPProvider!
+    let authorizationProvider: MockAuthorizationProvider
+    let clientAttestationProvider: MockClientAttestationProvider
+    let dPoPProvider: MockDPoPProvider
 
-    override func setUp() {
-        super.setUp()
-        
+    init() {
         configuration = URLSessionConfiguration.default
         configuration.protocolClasses = [MockURLProtocol.self]
 
@@ -20,81 +19,79 @@ final class NetworkClientTests: XCTestCase {
         clientAttestationProvider = MockClientAttestationProvider()
         dPoPProvider = MockDPoPProvider()
 
-        sut = .init(configuration: configuration)
+        var sut = NetworkClient(configuration: configuration)
         sut.authorizationProvider = authorizationProvider
         sut.clientAttestationProvider = clientAttestationProvider
         sut.dPoPProvider = dPoPProvider
-    }
-    
-    override func tearDown() {
-        sut = nil
-        clientAttestationProvider = nil
-        authorizationProvider = nil
-        dPoPProvider = nil
-        MockURLProtocol.clear()
-        
-        super.tearDown()
+
+        self.sut = sut
     }
 }
 
 extension NetworkClientTests {
-    func test_tlsVersion() throws {
-        XCTAssertEqual(configuration.tlsMinimumSupportedProtocolVersion, .TLSv12)
+    @Test
+    func tlsVersion() {
+        #expect(configuration.tlsMinimumSupportedProtocolVersion == .TLSv12)
     }
-    
-    func test_initialisation_UsesProtocolCachePolicy() throws {
+
+    @Test
+    func initialisation_UsesProtocolCachePolicy() {
         let configuration = URLSessionConfiguration.default
         configuration.protocolClasses = [MockURLProtocol.self]
-        
+
         _ = NetworkClient(configuration: configuration)
-        
-        XCTAssertEqual(configuration.requestCachePolicy, .useProtocolCachePolicy)
+
+        #expect(configuration.requestCachePolicy == .useProtocolCachePolicy)
     }
-    
-    func test_convenienceInit_assertConfiguration() async throws {
+
+    @Test
+    func convenienceInit_assertConfiguration() {
         let sut = NetworkClient()
         let config = sut.debugSession.configuration
-        
-        XCTAssertEqual(config.requestCachePolicy, .useProtocolCachePolicy)
-        XCTAssertNotNil(config.urlCache)
-        XCTAssertNotNil(config.httpCookieStorage)
+
+        #expect(config.requestCachePolicy == .useProtocolCachePolicy)
+        #expect(config.urlCache != nil)
+        #expect(config.httpCookieStorage != nil)
     }
-    
-    func test_makeRequest_returnsData() async throws {
+
+    @Test
+    func makeRequest_returnsData() async throws {
         let originalDate = Date()
         let firstData = Data("{ testResult \(originalDate)}".utf8)
-        
+
         MockURLProtocol.handler = {
             (firstData, HTTPURLResponse(statusCode: 200))
         }
-        
+
         let firstResponse = try await sut.request(.example).execute()
-        XCTAssertEqual(firstResponse, firstData)
-        
+        #expect(firstResponse == firstData)
+
         let secondData = Data("{ testResult \(Date())}".utf8)
-        
+
         MockURLProtocol.handler = {
             (secondData, HTTPURLResponse(statusCode: 200))
         }
-        
+
         let secondResponse = try await sut.request(.example).execute()
-        XCTAssertEqual(secondResponse, secondData)
+        #expect(secondResponse == secondData)
     }
-    
-    func test_makeRequest_returnsServerError() async throws {
+
+    @Test
+    func makeRequest_returnsServerError() async throws {
         MockURLProtocol.handler = {
             (Data(), HTTPURLResponse(statusCode: 404))
         }
-        
+
         do {
             _ = try await sut.request(.example).execute()
         } catch {
-            XCTAssert(error is ServerError)
-            XCTAssertEqual((error as? ServerError)?.errorCode, 404)
+            #expect(error is ServerError)
+            #expect((error as? ServerError)?.errorCode == 404)
         }
     }
-    
-    func test_makeAuthorizedRequest_attachesAuthorizationToken() async throws {
+
+    @Test
+    func makeAuthorizedRequest_attachesAuthorizationToken() async throws {
         // GIVEN I can connect to the backend server
         let data = Data("{ testResult }".utf8)
         MockURLProtocol.handler = {
@@ -102,18 +99,19 @@ extension NetworkClientTests {
         }
         // WHEN I make an authorized request
         let returnedData = try await sut.request(.example).withAuthentication(scope: "testScope").execute()
-        XCTAssertEqual(returnedData, data)
+        #expect(returnedData == data)
         // THEN the correct scope is requested
-        XCTAssertEqual(authorizationProvider.fetchedTokenScope, "testScope")
+        #expect(await authorizationProvider.fetchedTokenScope == "testScope")
         // AND the access token is attached
-        let request = try XCTUnwrap(MockURLProtocol.requests.first)
+        let request = try #require(MockURLProtocol.requests.first)
         let bearerToken = request.value(forHTTPHeaderField: "Authorization")
-        XCTAssertEqual(bearerToken, "Bearer testBearerToken")
+        #expect(bearerToken == "Bearer testBearerToken")
         let userAgent = request.allHTTPHeaderFields?["User-Agent"]
-        XCTAssertEqual(userAgent, UserAgent().description)
+        #expect(userAgent == UserAgent().description)
     }
-    
-    func test_makeAttestationRequest() async throws {
+
+    @Test
+    func makeAttestationRequest() async throws {
         // GIVEN I can connect to the backend server
         let data = Data("{ testResult }".utf8)
         MockURLProtocol.handler = {
@@ -121,19 +119,20 @@ extension NetworkClientTests {
         }
         // WHEN I make an attestation request
         let returnedData = try await sut.request(.example).withClientAttestation().execute()
-        XCTAssertEqual(returnedData, data)
+        #expect(returnedData == data)
         // THEN the attestation headers are attached
-        let request = try XCTUnwrap(MockURLProtocol.requests.first)
+        let request = try #require(MockURLProtocol.requests.first)
         let clientHeader = request.value(forHTTPHeaderField: "Test-Client-Attestation")
-        XCTAssertEqual(clientHeader, "12345")
+        #expect(clientHeader == "12345")
         let popHeader = request.value(forHTTPHeaderField: "Test-Client-Attestation-PoP")
-        XCTAssertEqual(popHeader, "12345")
-        
+        #expect(popHeader == "12345")
+
         let userAgent = request.allHTTPHeaderFields?["User-Agent"]
-        XCTAssertEqual(userAgent, UserAgent().description)
+        #expect(userAgent == UserAgent().description)
     }
 
-    func test_makeDPoPRequest() async throws {
+    @Test
+    func makeDPoPRequest() async throws {
         // GIVEN I can connect to the backend server
         let data = Data("{ testResult }".utf8)
         MockURLProtocol.handler = {
@@ -141,17 +140,18 @@ extension NetworkClientTests {
         }
         // WHEN I make a dPoP request
         let returnedData = try await sut.request(.example).withDPoP().execute()
-        XCTAssertEqual(returnedData, data)
+        #expect(returnedData == data)
         // THEN the dPoP headers are attached
-        let request = try XCTUnwrap(MockURLProtocol.requests.first)
+        let request = try #require(MockURLProtocol.requests.first)
         let dPoPHeader = request.value(forHTTPHeaderField: "Test-DPoP")
-        XCTAssertEqual(dPoPHeader, "12345")
-        
+        #expect(dPoPHeader == "12345")
+
         let userAgent = request.allHTTPHeaderFields?["User-Agent"]
-        XCTAssertEqual(userAgent, UserAgent().description)
+        #expect(userAgent == UserAgent().description)
     }
-    
-    func test_makeAuthAndAttestationRequest() async throws {
+
+    @Test
+    func makeAuthAndAttestationRequest() async throws {
         // GIVEN I can connect to the backend server
         let data = Data("{ testResult }".utf8)
         MockURLProtocol.handler = {
@@ -159,19 +159,19 @@ extension NetworkClientTests {
         }
         // WHEN I make a request with multiple headers
         let returnedData = try await sut.request(.example).withAuthentication(scope: "testScope").withClientAttestation().withDPoP().execute()
-        XCTAssertEqual(returnedData, data)
+        #expect(returnedData == data)
         // THEN all the headers are attached
-        let request = try XCTUnwrap(MockURLProtocol.requests.first)
+        let request = try #require(MockURLProtocol.requests.first)
         let dPoPHeader = request.value(forHTTPHeaderField: "Test-DPoP")
-        XCTAssertEqual(dPoPHeader, "12345")
+        #expect(dPoPHeader == "12345")
         let clientHeader = request.value(forHTTPHeaderField: "Test-Client-Attestation")
-        XCTAssertEqual(clientHeader, "12345")
+        #expect(clientHeader == "12345")
         let popHeader = request.value(forHTTPHeaderField: "Test-Client-Attestation-PoP")
-        XCTAssertEqual(popHeader, "12345")
+        #expect(popHeader == "12345")
         let bearerToken = request.value(forHTTPHeaderField: "Authorization")
-        XCTAssertEqual(bearerToken, "Bearer testBearerToken")
-        
+        #expect(bearerToken == "Bearer testBearerToken")
+
         let userAgent = request.allHTTPHeaderFields?["User-Agent"]
-        XCTAssertEqual(userAgent, UserAgent().description)
+        #expect(userAgent == UserAgent().description)
     }
 }

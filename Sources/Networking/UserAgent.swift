@@ -1,35 +1,36 @@
-import UIKit
+import Foundation
 
 /// UserAgent
 ///
 /// A type to collect and structure user and device data to send in the HTTP header `User-Agent` parameter.
-struct UserAgent: CustomStringConvertible {
-    
+struct UserAgent: CustomStringConvertible, @unchecked Sendable {
+
     private let app: AppBundle
     private let deviceModel: String
-    private let device: Device
+    private let systemName: String
+    private let systemVersion: String
     private let cfApp: AppBundle?
     private let darwin: String
-    
     
     /// - Parameters:
     ///   - id: The Session ID for the Read ID session, created by the Read ID SDK.
     ///
     ///  - `app`  of type `AppBundle` and defaults the argument to `Bundle.main`
     ///  - `deviceModel` of type `String` and defaults to that returned from `DeviceModel`
-    ///  - `device` of type `Device` and defaults to that returned from `UIDevice.current`
+    ///  - `device` of type `Device` and defaults to that returned from `ProcessInfo.processInfo`
     ///  - `cfapp` of type optional `AppBundle` and defaults to that returned from `Bundle(identifier: "com.apple.CFNetwork")`
     ///  - `darwin` of type `String` and defaults to that returned from `DarwinVersion`
     init(app: AppBundle = Bundle.main,
          deviceModel: String = DeviceModel().description,
-         device: Device = UIDevice.current,
+         device: Device = ProcessInfo.processInfo,
          cfapp: AppBundle? = Bundle(identifier: "com.apple.CFNetwork"),
          darwin: String = DarwinVersion().description) {
         self.app = app
         self.deviceModel = deviceModel
-        self.device = device
         self.cfApp = cfapp
         self.darwin = darwin
+        self.systemName = device.systemName
+        self.systemVersion = device.systemVersion
     }
     
     // MARK: Creating the App Name and Version string
@@ -59,7 +60,7 @@ struct UserAgent: CustomStringConvertible {
     
     // MARK: Creating the Device Version string
     private var osVersion: String {
-        return "\(device.systemName)/\(device.systemVersion)"
+        return "\(systemName)/\(systemVersion)"
     }
     
     // MARK: Creating the Network Version string
@@ -80,4 +81,6 @@ struct UserAgent: CustomStringConvertible {
     var description: String {
         "\(appInfo) \(deviceModel) \(osVersion) \(cfNetwork) \(darwin)"
     }
+
+    static let current = UserAgent()
 }

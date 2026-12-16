@@ -58,7 +58,7 @@ public struct NetworkClient: NetworkClientProtocol {
     ///
     init(configuration: URLSessionConfiguration) {
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
-        configuration.httpAdditionalHeaders = ["User-Agent": UserAgent().description]
+        configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current.description]
         #if DEBUG
         print(configuration.httpAdditionalHeaders!)
         #endif
