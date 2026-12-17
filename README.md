@@ -93,7 +93,7 @@ await client.set(authorizationProvider: nil)
 
 The `set` methods return the client, so calls can be chained. Because `NetworkClient` is an actor, every part of the app that holds the client sees the change.
 
-- Set a provider before starting any request that needs it. A request without its provider stops at an `assertionFailure` in Debug builds, and throws a `NetworkClientError` in Release builds.
+- Set a provider before starting any request that needs it. A request without its provider stops at an `assertionFailure` in Debug builds, and throws an error in Release builds.
 - A request uses the providers that were set when it started. Changing a provider does not affect requests already in progress.
 
 ##### Using a custom cache

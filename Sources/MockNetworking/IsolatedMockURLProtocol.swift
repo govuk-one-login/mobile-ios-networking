@@ -57,6 +57,11 @@ import Foundation
 ///   ``makeSession(simulatedDelay:cacheStoragePolicy:handler:)``.
 /// - Redirects are not followed. A 3xx response from the handler is delivered to the caller as
 ///   the final response.
+/// - Don't register this class globally with `URLProtocol.registerClass(_:)`. It claims every
+///   request it is offered, so every request on `URLSession.shared` and other default sessions
+///   would then fail with `URLError(.unsupportedURL)`. Use it only through the sessions that
+///   ``makeSession(simulatedDelay:cacheStoragePolicy:handler:)`` and
+///   ``withSession(simulatedDelay:cacheStoragePolicy:handler:isolation:body:)`` create.
 public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked Sendable {
     public typealias Handler = @Sendable (URLRequest) async throws -> (data: Data, response: URLResponse)
 
@@ -74,7 +79,7 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
         /// so a `for await` loop over it does not end until then. Iterate it from one task only.
         public let requestStream: AsyncStream<URLRequest>
 
-        fileprivate let log: RequestLog
+        let log: RequestLog
 
         /// Every request made through this session so far, in the order they started, with the
         /// routing header removed.
@@ -82,34 +87,6 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
         /// Each read returns a snapshot and changes nothing, so it can be read any number of
         /// times, including after ``IsolatedMockURLProtocol/removeSession(_:)-(MockSession)``.
         public var requests: [URLRequest] { log.requests }
-    }
-
-    /// Records the requests of one mock session, for both ``MockSession/requests`` and
-    /// ``MockSession/requestStream``.
-    fileprivate final class RequestLog: @unchecked Sendable {
-        // `recorded` is only read and written while holding `lock`.
-        private let lock = NSLock()
-        private var recorded: [URLRequest] = []
-        private let continuation: AsyncStream<URLRequest>.Continuation
-
-        init(continuation: AsyncStream<URLRequest>.Continuation) {
-            self.continuation = continuation
-        }
-
-        var requests: [URLRequest] { lock.withLock { recorded } }
-
-        /// Appends and yields under the same lock, so the list and the stream see requests in the
-        /// same order even when several start at once.
-        func record(_ request: URLRequest) {
-            lock.withLock {
-                recorded.append(request)
-                continuation.yield(request)
-            }
-        }
-
-        func finish() {
-            continuation.finish()
-        }
     }
 
     private struct SessionContext: Sendable {
@@ -270,29 +247,12 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
 
     public override func startLoading() {
         var cleanRequest = self.request
-        guard let id = cleanRequest.value(forHTTPHeaderField: Self.headerKey) else {
-            client?.urlProtocol(self, didFailWithError: Self.routingError(for: cleanRequest, reason: """
-                it has no "\(Self.headerKey)" header. Did the code under test replace the \
-                configuration's httpAdditionalHeaders instead of adding to them?
-                """))
-            return
-        }
-        // `originalRequest` is the request as the caller made it, without the session's
-        // `httpAdditionalHeaders`. A routing header there was set by the caller, and a header set
-        // on a request takes precedence over the session's, so it would route this request to
-        // whichever session it names.
-        if task?.originalRequest?.value(forHTTPHeaderField: Self.headerKey) != nil {
-            client?.urlProtocol(self, didFailWithError: Self.routingError(for: cleanRequest, reason: """
-                it sets the "\(Self.headerKey)" header itself. That header is reserved for routing \
-                requests to their own mock session.
-                """))
-            return
-        }
-        guard let context = Self.lock.withLock({ Self.sessions[id] }) else {
-            client?.urlProtocol(self, didFailWithError: Self.routingError(for: cleanRequest, reason: """
-                its mock session is not registered. Either removeSession(_:) has already been \
-                called for it, or the session was not created by makeSession.
-                """))
+        let context: SessionContext
+        switch Self.sessionContext(for: cleanRequest, originalRequest: task?.originalRequest) {
+        case .success(let found):
+            context = found
+        case .failure(let error):
+            client?.urlProtocol(self, didFailWithError: error)
             return
         }
 
@@ -351,6 +311,44 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
         }
     }
 
+    /// Finds the mock session `request` belongs to, or the error to fail the request with.
+    ///
+    /// This is `static`, taking `originalRequest` as an argument, rather than an instance method
+    /// reading `task`: calling an instance method here, before `startLoading()` creates its loading
+    /// task, makes the compiler's region analysis reject that task's capture of `self`.
+    ///
+    /// - Parameters:
+    ///   - request: The request being loaded, with the session's `httpAdditionalHeaders`.
+    ///   - originalRequest: The task's `originalRequest`, as the caller made it.
+    private static func sessionContext(
+        for request: URLRequest,
+        originalRequest: URLRequest?
+    ) -> Result<SessionContext, URLError> {
+        guard let id = request.value(forHTTPHeaderField: Self.headerKey) else {
+            return .failure(Self.routingError(for: request, reason: """
+                it has no "\(Self.headerKey)" header. Did the code under test replace the \
+                configuration's httpAdditionalHeaders instead of adding to them?
+                """))
+        }
+        // `originalRequest` is the request as the caller made it, without the session's
+        // `httpAdditionalHeaders`. A routing header there was set by the caller, and a header set
+        // on a request takes precedence over the session's, so it would route this request to
+        // whichever session it names.
+        if originalRequest?.value(forHTTPHeaderField: Self.headerKey) != nil {
+            return .failure(Self.routingError(for: request, reason: """
+                it sets the "\(Self.headerKey)" header itself. That header is reserved for routing \
+                requests to their own mock session.
+                """))
+        }
+        guard let context = lock.withLock({ sessions[id] }) else {
+            return .failure(Self.routingError(for: request, reason: """
+                its mock session is not registered. Either removeSession(_:) has already been \
+                called for it, or the session was not created by makeSession.
+                """))
+        }
+        return .success(context)
+    }
+
     public override func stopLoading() {
         isStopped = true
         loadingTask?.cancel()
@@ -358,36 +356,6 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
     }
 
     // MARK: - Client Thread
-
-    /// The thread that called `startLoading()`, and the run loop modes to reach it in.
-    ///
-    /// `Thread` is not marked `Sendable`, but the only thing done with it off the client thread is
-    /// `perform(_:on:with:waitUntilDone:modes:)`, which is made to be called from any thread.
-    private struct ClientThread: @unchecked Sendable {
-        let thread: Thread
-        let modes: [String]
-
-        /// Must be called from `startLoading()`, on the client thread.
-        static func current() -> ClientThread {
-            // As in Apple's CustomHTTPProtocol sample: use the mode the run loop is in now, and
-            // the default mode too in case it is only running in that one later.
-            let currentMode = RunLoop.current.currentMode ?? .default
-            var modes = [currentMode.rawValue]
-            if currentMode != .default {
-                modes.append(RunLoop.Mode.default.rawValue)
-            }
-            return ClientThread(thread: .current, modes: modes)
-        }
-    }
-
-    /// A client callback, boxed as an object so it can go through `perform(_:on:with:...)`.
-    private final class ClientCallback: NSObject, Sendable {
-        let body: @Sendable (IsolatedMockURLProtocol, any URLProtocolClient) -> Void
-
-        init(_ body: @escaping @Sendable (IsolatedMockURLProtocol, any URLProtocolClient) -> Void) {
-            self.body = body
-        }
-    }
 
     /// Runs `body` with the client on the client thread, unless `stopLoading()` has run first.
     ///
@@ -410,42 +378,5 @@ public nonisolated final class IsolatedMockURLProtocol: URLProtocol, @unchecked 
     @objc private func runClientCallback(_ callback: ClientCallback) {
         guard !isStopped, let client else { return }
         callback.body(self, client)
-    }
-}
-
-extension IsolatedMockURLProtocol {
-    /// The error for a request that cannot be routed to a mock session's handler.
-    ///
-    /// URLSession turns any error a protocol reports into a `URLError` that keeps only the code
-    /// and the `userInfo`, so the explanation goes in `NSLocalizedDescriptionKey`. The code is
-    /// `.unsupportedURL`, the one URLSession uses when no protocol can handle a request.
-    ///
-    /// - Parameters:
-    ///   - request: The request that could not be routed.
-    ///   - reason: Why, worded to follow "cannot be routed to a mock session because".
-    fileprivate static func routingError(for request: URLRequest, reason: String) -> URLError {
-        let message = """
-            IsolatedMockURLProtocol: the request to \(request.url?.absoluteString ?? "<no URL>") \
-            cannot be routed to a mock session because \(reason)
-            """
-        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
-        if let url = request.url {
-            userInfo[NSURLErrorFailingURLErrorKey] = url
-        }
-        return URLError(.unsupportedURL, userInfo: userInfo)
-    }
-}
-
-fileprivate extension TimeInterval {
-    /// This delay in nanoseconds, for `Task.sleep(nanoseconds:)`.
-    ///
-    /// `nil` for no delay: zero, negative or NaN (for which `> 0` is false). `UInt64.max`, which
-    /// sleeps until cancelled, for infinity or any delay too long for `UInt64`, which converting
-    /// would trap on.
-    var sleepNanoseconds: UInt64? {
-        guard self > 0 else { return nil }
-        let nanoseconds = self * 1_000_000_000
-        // `Double(UInt64.max)` rounds up to 2^64, and every `Double` below it fits in `UInt64`.
-        return nanoseconds < Double(UInt64.max) ? UInt64(nanoseconds) : .max
     }
 }

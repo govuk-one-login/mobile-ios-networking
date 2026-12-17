@@ -19,7 +19,7 @@ public actor NetworkClient: NetworkClientProtocol {
         }
     #endif
     
-    /// Convenience initialiser that creates a new`URLSessionConfiguration.default`
+    /// Convenience initialiser that creates a new `URLSessionConfiguration.default`
     ///
     /// - Parameters:
     ///   - authorizationProvider: Optional authorization provider.
@@ -111,7 +111,7 @@ public actor NetworkClient: NetworkClientProtocol {
         self.dPoPProvider = dPoPProvider
     }
 
-    /// Updates the authorization provider for the shared client with no impact on already running requests.
+    /// Updates the authorization provider for this client, with no impact on already running requests.
     ///
     /// - Parameter authorizationProvider: The new provider, or nil to remove it.
     /// - Returns: The client, so calls can be chained.
@@ -120,7 +120,7 @@ public actor NetworkClient: NetworkClientProtocol {
         return self
     }
 
-    /// Updates the client attestation provider for the shared client with no impact on already running requests.
+    /// Updates the client attestation provider for this client, with no impact on already running requests.
     ///
     /// - Parameter clientAttestationProvider: The new provider, or nil to remove it.
     /// - Returns: The client, so calls can be chained.
@@ -129,7 +129,7 @@ public actor NetworkClient: NetworkClientProtocol {
         return self
     }
 
-    /// Updates the DPoP provider for the shared client with no impact on already running requests.
+    /// Updates the DPoP provider for this client, with no impact on already running requests.
     ///
     /// - Parameter dPoPProvider: The new provider, or nil to remove it.
     /// - Returns: The client, so calls can be chained.
@@ -152,7 +152,7 @@ public actor NetworkClient: NetworkClientProtocol {
     ///
     /// - Parameters:
     ///   - request: ``NetworkRequest`` for the network request
-    /// - Returns: ``Data`` the response data from the endpoint
+    /// - Returns: The response data from the endpoint.
     public func makeRequest(_ request: NetworkRequest) async throws -> Data {
         // These copy operations are redundant, the intention is to make
         // it obvious that all providers are copied before any asynchronous

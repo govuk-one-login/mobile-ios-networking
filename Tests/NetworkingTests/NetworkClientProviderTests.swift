@@ -14,6 +14,58 @@ struct NetworkClientProviderTests {
     }
 }
 
+// MARK: - Initialisers
+
+extension NetworkClientProviderTests {
+    @Test
+    func init_storesProviders() async {
+        let client = NetworkClient(
+            authorizationProvider: StubAuthorizationProvider(token: "token"),
+            clientAttestationProvider: StubClientAttestationProvider(value: "attestation"),
+            dPoPProvider: StubDPoPProvider(value: "dpop")
+        )
+
+        await Self.expectProviders(of: client, token: "token", attestation: "attestation", dPoP: "dpop")
+    }
+
+    @Test
+    func initWithURLCache_storesProviders() async {
+        let client = NetworkClient(
+            urlCache: URLCache(memoryCapacity: 0, diskCapacity: 0),
+            authorizationProvider: StubAuthorizationProvider(token: "token"),
+            clientAttestationProvider: StubClientAttestationProvider(value: "attestation"),
+            dPoPProvider: StubDPoPProvider(value: "dpop")
+        )
+
+        await Self.expectProviders(of: client, token: "token", attestation: "attestation", dPoP: "dpop")
+    }
+
+    @Test
+    func init_withoutProviders_hasNone() async {
+        let client = NetworkClient()
+
+        #expect(await client.authorizationProvider == nil)
+        #expect(await client.clientAttestationProvider == nil)
+        #expect(await client.dPoPProvider == nil)
+    }
+
+    /// Checks that `client` holds the stub providers with the given values.
+    private static func expectProviders(
+        of client: NetworkClient,
+        token: String,
+        attestation: String,
+        dPoP: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let authorization = await client.authorizationProvider as? StubAuthorizationProvider
+        let clientAttestation = await client.clientAttestationProvider as? StubClientAttestationProvider
+        let dPoPProvider = await client.dPoPProvider as? StubDPoPProvider
+        #expect(authorization?.token == token, sourceLocation: sourceLocation)
+        #expect(clientAttestation?.value == attestation, sourceLocation: sourceLocation)
+        #expect(dPoPProvider?.value == dPoP, sourceLocation: sourceLocation)
+    }
+}
+
 // MARK: - set
 
 extension NetworkClientProviderTests {
@@ -115,7 +167,8 @@ extension NetworkClientProviderTests {
     }
 
     /// A builder made before a provider is set still uses the new provider, because every holder
-    /// shares one client. With `NetworkClient` as a struct the builder kept the old copy.
+    /// shares one client. If `NetworkClient` were a value type, the builder would keep its own
+    /// copy with the old provider.
     @Test
     func set_isSeenByBuilderCreatedEarlier() async throws {
         try await NetworkClientWithMock.withClient(
@@ -139,6 +192,11 @@ extension NetworkClientProviderTests {
 extension NetworkClientProviderTests {
     /// Providers changed while a request waits for its authorization token do not affect that
     /// request, which keeps the ones set when it started. The next request uses the new ones.
+    ///
+    /// The client attestation and DPoP headers are what show the snapshot works: those providers
+    /// are read after the wait, so without it the request would use the new ones. The
+    /// `"Bearer first"` check cannot fail on its own, because the token comes from the provider
+    /// that is waiting, which was read before the change.
     @Test(.timeLimit(.minutes(1)))
     func providersChangedDuringRequest_doNotAffectIt() async throws {
         let gate = Gate()
