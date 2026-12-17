@@ -53,12 +53,23 @@ public struct NetworkClient: NetworkClientProtocol {
     /// For iOS 14 and later, certificates are pinned using `NSAppTransportSecurity`.
     /// Earlier versions of iOS use `SSLPinningDelegate` which conforms to `URLSessionDelegate` protocol to handle certificate pinning.
     ///
+    /// Any `httpAdditionalHeaders` already on `configuration` are kept, and `User-Agent` is added
+    /// to them. A `User-Agent` already in them is kept rather than replaced.
+    ///
+    /// This is `package` rather than `public` so that `MockNetworking` can build a client on a
+    /// mock session, without letting apps pass a configuration of their own.
+    ///
     /// - Parameters:
     ///   - configuration: URLSessionConfiguration
     ///
-    init(configuration: URLSessionConfiguration) {
+    package init(configuration: URLSessionConfiguration) {
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
-        configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current.description]
+        if let httpAdditionalHeaders = configuration.httpAdditionalHeaders {
+            configuration.httpAdditionalHeaders = httpAdditionalHeaders.merging(["User-Agent": UserAgent.current.description]) { lhs, _ in lhs}
+        } else {
+            configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current.description]
+        }
+
         #if DEBUG
         print(configuration.httpAdditionalHeaders!)
         #endif

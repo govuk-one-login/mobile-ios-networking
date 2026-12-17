@@ -32,15 +32,6 @@ struct NetworkClientCacheTests {
         // tests may have stored in the shared cache for a common URL such as `URL.example`.
         let url = try #require(URL(string: "https://www.example.com/\(UUID().uuidString)"))
         let request = URLRequest(url: url)
-        defer { MockURLProtocol.clear() }
-
-        // `init(urlCache:)` cannot take a mock `URLProtocol`, so build the equivalent
-        // configuration by hand. Its wiring is covered by `test_urlCacheInit_usesInjectedCache`.
-        let config = URLSessionConfiguration.default
-        config.requestCachePolicy = .useProtocolCachePolicy
-        config.urlCache = cache
-        config.protocolClasses = [MockURLProtocol.self]
-        let sut = NetworkClient(configuration: config)
 
         let body = Data("cached body".utf8)
         let response = try #require(HTTPURLResponse(
@@ -49,7 +40,17 @@ struct NetworkClientCacheTests {
             httpVersion: nil,
             headerFields: ["Cache-Control": "max-age=3600"]
         ))
-        MockURLProtocol.handler = { (body, response) }
+        let mock = IsolatedMockURLProtocol.makeSession(cacheStoragePolicy: .allowed) { _ in
+            (body, response)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock.session) }
+
+        // `init(urlCache:)` cannot take a mock `URLProtocol`, so build the equivalent
+        // configuration by hand. Its wiring is covered by `test_urlCacheInit_usesInjectedCache`.
+        let config = mock.session.configuration
+        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = cache
+        let sut = NetworkClient(configuration: config)
 
         let first = try await sut.request(request).execute()
         #expect(first == body)

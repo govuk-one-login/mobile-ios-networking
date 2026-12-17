@@ -3,8 +3,15 @@ import Foundation
 /// MockURLProtocol
 ///
 /// Used for mocking a url response for unit testing.
-@available(*, deprecated, message: "Use IsolatedURLProtocol with URLSession.mock(handler:) for parallel-safe Swift Testing.")
-public final class MockURLProtocol: URLProtocol, Sendable {
+///
+/// Every session that uses this class shares one `handler` and one `requests` list, so tests
+/// that use it cannot run in parallel. Use ``IsolatedMockURLProtocol`` instead, which gives each
+/// session its own handler and requests.
+@available(*, deprecated, message: "Shares one handler and request list between all tests, so it is not safe for parallel tests. Use IsolatedMockURLProtocol.makeSession(simulatedDelay:cacheStoragePolicy:handler:) instead.")
+// `@unchecked` because `URLProtocol` has mutable state of its own. A checked `Sendable` here also
+// makes a whole-module (Release) build reject `IsolatedMockURLProtocol`'s loading task, which
+// captures `self`.
+public final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     enum MockURLProtocolError: String, Error {
         case noHandlerSet = "⚠️ Remember to set a handler closure when using MockURLProtocol"
     }
