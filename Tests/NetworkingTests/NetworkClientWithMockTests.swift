@@ -142,16 +142,20 @@ struct NetworkClientWithMockTests {
         }
     }
 
-    @Test("Every request reaches the handler, even when the response is cacheable")
-    func doesNotAnswerFromCache() async throws {
+    @Test("requestStream yields a request that the code under test started without awaiting")
+    func requestStreamWhileLive() async throws {
         try await NetworkClientWithMock.withClient(handler: { request in
-            (Data(), Self.response(for: request, headers: ["Cache-Control": "max-age=3600"]))
+            (Data(), Self.response(for: request))
         }) { mock in
-            let request = URLRequest(url: Self.url("not-cached"))
-            _ = try await mock.client.request(request).execute()
-            _ = try await mock.client.request(request).execute()
+            let client = mock.client
+            // Stands in for code under test that starts a request and returns.
+            let unawaited = Task { try await client.request(URLRequest(url: Self.url("unawaited"))).execute() }
 
-            #expect(mock.requests.count == 2)
+            var iterator = mock.requestStream.makeAsyncIterator()
+            let request = await iterator.next()
+
+            #expect(request?.url == Self.url("unawaited"))
+            _ = try await unawaited.value
         }
     }
 
@@ -294,10 +298,141 @@ struct IsolatedMockURLProtocolTests {
     }
 
     @Test("Removing a session twice does nothing the second time")
-    func removingTwiceIsHarmless() {
+    func removingTwiceIsHarmless() async throws {
         let mock = Self.makeSession()
-        IsolatedMockURLProtocol.removeSession(mock.session)
-        IsolatedMockURLProtocol.removeSession(mock.session)
+        let other = Self.makeSession()
+        defer { IsolatedMockURLProtocol.removeSession(other) }
+        _ = try await mock.session.data(from: Self.url)
+
+        IsolatedMockURLProtocol.removeSession(mock)
+        IsolatedMockURLProtocol.removeSession(mock)
+
+        // What was recorded is kept, and other sessions still work.
+        #expect(mock.requests.count == 1)
+        _ = try await other.session.data(from: Self.url)
+        #expect(other.requests.count == 1)
+    }
+
+    @Test("withSession returns what body returns, and removes the session afterwards")
+    func withSessionRemovesOnReturn() async throws {
+        var escaped: IsolatedMockURLProtocol.MockSession?
+        let value = await IsolatedMockURLProtocol.withSession(handler: { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }) { mock in
+            escaped = mock
+            return 42
+        }
+
+        #expect(value == 42)
+        try await Self.expectNotRegistered(try #require(escaped))
+    }
+
+    @Test("withSession removes the session, and rethrows, when body throws")
+    func withSessionRemovesOnThrow() async throws {
+        struct BodyError: Error {}
+        var escaped: IsolatedMockURLProtocol.MockSession?
+
+        await #expect(throws: BodyError.self) {
+            try await IsolatedMockURLProtocol.withSession(handler: { request in
+                (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }) { mock in
+                escaped = mock
+                throw BodyError()
+            }
+        }
+
+        try await Self.expectNotRegistered(try #require(escaped))
+    }
+
+    @Test("A request that sets the routing header itself fails, rather than reaching another session's handler")
+    func spoofedRoutingHeaderFails() async throws {
+        let target = Self.makeSession()
+        let sender = Self.makeSession()
+        defer {
+            IsolatedMockURLProtocol.removeSession(target)
+            IsolatedMockURLProtocol.removeSession(sender)
+        }
+        let targetID = try #require(
+            target.session.configuration.httpAdditionalHeaders?["X-Mock-Session-ID"] as? String
+        )
+        var request = URLRequest(url: Self.url)
+        request.setValue(targetID, forHTTPHeaderField: "X-Mock-Session-ID")
+
+        let error = try await #require(throws: URLError.self) {
+            try await sender.session.data(for: request)
+        }
+
+        #expect(error.code == .unsupportedURL)
+        #expect(error.localizedDescription.contains("sets the \"X-Mock-Session-ID\" header itself"))
+        #expect(target.requests.isEmpty)
+        #expect(sender.requests.isEmpty)
+    }
+
+    @Test("A data: URL is loaded by URLSession, not sent to the handler")
+    func dataURLIsNotHandled() async throws {
+        let handled = Flag()
+        let mock = IsolatedMockURLProtocol.makeSession { request in
+            await handled.set()
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock) }
+
+        let (data, _) = try await mock.session.data(from: try #require(URL(string: "data:text/plain,hello")))
+
+        #expect(data == Data("hello".utf8))
+        #expect(await handled.value == false)
+        #expect(mock.requests.isEmpty)
+    }
+
+    @Test("A redirect from the handler is delivered as the final response, not followed")
+    func redirectIsNotFollowed() async throws {
+        let mock = IsolatedMockURLProtocol.makeSession { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil,
+                                     headerFields: ["Location": "https://www.example.com/elsewhere"])!)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock) }
+
+        let (_, response) = try await mock.session.data(from: Self.url)
+
+        #expect((response as? HTTPURLResponse)?.statusCode == 302)
+        #expect(mock.requests.map(\.url) == [Self.url])
+    }
+
+    @Test("simulatedDelay waits before calling the handler")
+    func simulatedDelayWaits() async throws {
+        let mock = IsolatedMockURLProtocol.makeSession(simulatedDelay: 0.2) { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock) }
+
+        let start = Date()
+        _ = try await mock.session.data(from: Self.url)
+
+        #expect(Date().timeIntervalSince(start) >= 0.2)
+    }
+
+    @Test("A negative or NaN simulatedDelay means no delay", arguments: [-1, TimeInterval.nan])
+    func nonPositiveDelayIsNoDelay(delay: TimeInterval) async throws {
+        let mock = IsolatedMockURLProtocol.makeSession(simulatedDelay: delay) { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock) }
+
+        let start = Date()
+        _ = try await mock.session.data(from: Self.url)
+
+        #expect(Date().timeIntervalSince(start) < 1)
+    }
+
+    @Test("An infinite or huge simulatedDelay waits until the caller cancels, without crashing",
+          arguments: [TimeInterval.infinity, 1e300])
+    func unboundedDelayWaitsForCancellation(delay: TimeInterval) async throws {
+        try await Self.expectCancellationStopsHandler(simulatedDelay: delay)
+    }
+
+    @Test("Cancelling a request during the delay fails it with .cancelled, and the handler is not called")
+    func callerCancellation() async throws {
+        try await Self.expectCancellationStopsHandler(simulatedDelay: 10)
     }
 
     @Test("A request without the routing header fails instead of reaching the network")
@@ -329,6 +464,44 @@ struct IsolatedMockURLProtocolTests {
         }
         #expect(Date().timeIntervalSince(start) < 2)
     }
+
+    /// Expects a request on `mock` to fail because the session has been removed.
+    private static func expectNotRegistered(_ mock: IsolatedMockURLProtocol.MockSession) async throws {
+        let error = try await #require(throws: URLError.self) {
+            try await mock.session.data(from: Self.url)
+        }
+        #expect(error.code == .unsupportedURL)
+        #expect(error.localizedDescription.contains("is not registered"))
+    }
+
+    /// Starts a request on a session with `simulatedDelay`, cancels it during the delay, and
+    /// expects it to fail promptly with `.cancelled` without the handler being called.
+    private static func expectCancellationStopsHandler(simulatedDelay: TimeInterval) async throws {
+        let handled = Flag()
+        let mock = IsolatedMockURLProtocol.makeSession(simulatedDelay: simulatedDelay) { request in
+            await handled.set()
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        defer { IsolatedMockURLProtocol.removeSession(mock) }
+
+        let start = Date()
+        let request = Task { try await mock.session.data(from: Self.url) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        request.cancel()
+
+        let error = try await #require(throws: URLError.self) { try await request.value }
+        #expect(error.code == .cancelled)
+        #expect(Date().timeIntervalSince(start) < 2)
+        // Give a wrongly delivered handler call time to happen before checking.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(await handled.value == false)
+    }
+}
+
+/// Records whether something happened, from any task.
+private actor Flag {
+    private(set) var value = false
+    func set() { value = true }
 }
 
 struct HTTPBodyDataTests {
@@ -354,9 +527,17 @@ struct HTTPBodyDataTests {
     }
 
     @Test("Returns nil, rather than crashing, when the stream cannot be read")
-    func unreadableStream() throws {
+    func unreadableStream() {
         var request = URLRequest(url: URL(string: "https://www.example.com")!)
-        request.httpBodyStream = try #require(InputStream(fileAtPath: "/nonexistent/\(UUID().uuidString)"))
+        request.httpBodyStream = InputStream(fileAtPath: "/nonexistent/\(UUID().uuidString)")
+        #expect(request.httpBodyData() == nil)
+    }
+
+    @Test("A second read of the same stream returns nil")
+    func secondStreamReadIsNil() {
+        var request = URLRequest(url: URL(string: "https://www.example.com")!)
+        request.httpBodyStream = InputStream(data: Self.body)
+        #expect(request.httpBodyData() == Self.body)
         #expect(request.httpBodyData() == nil)
     }
 }

@@ -70,9 +70,6 @@ public struct NetworkClient: NetworkClientProtocol {
             configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current.description]
         }
 
-        #if DEBUG
-        print(configuration.httpAdditionalHeaders!)
-        #endif
         session = .init(configuration: configuration)
     }
     
@@ -90,11 +87,6 @@ public struct NetworkClient: NetworkClientProtocol {
         let (data, response) = try await session.data(for: urlRequest)
         
         if let httpResponse = response as? HTTPURLResponse {
-            #if DEBUG
-            print("network status code: \(httpResponse.statusCode)")
-            print("absolute path", httpResponse.url?.absoluteString ?? "")
-            print("last path component", httpResponse.url?.pathComponents.last ?? "")
-            #endif
             guard httpResponse.isSuccessful else {
                 throw ServerError(endpoint: urlRequest.url?.pathComponents.last,
                                   errorCode: httpResponse.statusCode,

@@ -6,8 +6,8 @@ extension URLRequest {
     /// Requests recorded by ``IsolatedMockURLProtocol`` and ``NetworkClientWithMock`` always have
     /// their body in `httpBody`, so for them this is the same as `httpBody`.
     ///
-    /// Reading `httpBodyStream` uses it up: a second call on the same request, or on a copy of
-    /// it, which shares the stream, returns empty data.
+    /// Reading `httpBodyStream` uses it up and closes it: a second call on the same request, or
+    /// on a copy of it, which shares the stream, returns `nil`.
     ///
     /// - Returns: The body, or `nil` if the request has none or its stream cannot be read.
     public func httpBodyData() -> Data? {

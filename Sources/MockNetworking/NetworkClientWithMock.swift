@@ -21,8 +21,8 @@ import Networking
 /// }
 /// ```
 ///
-/// The handler and the recorded requests work as described for ``IsolatedMockURLProtocol``.
-/// Responses are never cached, so every request reaches the handler.
+/// The handler and the recorded requests work as described for ``IsolatedMockURLProtocol``:
+/// every request reaches the handler, and responses are not stored in a `URLCache`.
 public struct NetworkClientWithMock: Sendable {
     /// The client under test. Its requests all go to the handler.
     public let client: NetworkClient
@@ -37,6 +37,21 @@ public struct NetworkClientWithMock: Sendable {
     /// A request's body is in `httpBody`. It is a copy of its own, so the handler reading the body
     /// does not change it here.
     public var requests: [URLRequest] { mockSession.requests }
+
+    /// Yields each request `client` makes as it starts, in the same order as ``requests``.
+    ///
+    /// Use it to wait for a request that the code under test starts without awaiting:
+    ///
+    /// ```swift
+    /// startSync(using: mock.client)   // Starts a request and returns.
+    /// var iterator = mock.requestStream.makeAsyncIterator()
+    /// let request = await iterator.next()
+    /// ```
+    ///
+    /// It finishes when the mock session is removed, after `body` returns, so a `for await` loop
+    /// over it inside `body` does not end by itself: break out of it. Iterate it from one task
+    /// only.
+    public var requestStream: AsyncStream<URLRequest> { mockSession.requestStream }
 
     private init(client: NetworkClient, mockSession: IsolatedMockURLProtocol.MockSession) {
         self.client = client
@@ -77,7 +92,7 @@ public struct NetworkClientWithMock: Sendable {
             simulatedDelay: simulatedDelay,
             handler: handler
         )
-        defer { IsolatedMockURLProtocol.removeSession(mockSession.session) }
+        defer { IsolatedMockURLProtocol.removeSession(mockSession) }
 
         var client = NetworkClient(configuration: mockSession.session.configuration)
         client.authorizationProvider = authorizationProvider
