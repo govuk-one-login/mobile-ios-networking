@@ -94,10 +94,12 @@ public struct NetworkClientWithMock: Sendable {
         )
         defer { IsolatedMockURLProtocol.removeSession(mockSession) }
 
-        var client = NetworkClient(configuration: mockSession.session.configuration)
-        client.authorizationProvider = authorizationProvider
-        client.clientAttestationProvider = clientAttestationProvider
-        client.dPoPProvider = dPoPProvider
+        let client = NetworkClient(
+            configuration: mockSession.session.configuration,
+            authorizationProvider: authorizationProvider,
+            clientAttestationProvider: clientAttestationProvider,
+            dPoPProvider: dPoPProvider
+        )
 
         return try await body(NetworkClientWithMock(client: client, mockSession: mockSession))
     }
