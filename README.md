@@ -9,14 +9,14 @@ To use Networking in a SwiftPM project:
 1. Add the following line to the dependencies in your `Package.swift` file:
 
 ```swift
-.package(url: "https://github.com/govuk-one-login/mobile-ios-networking", from: "1.0.0"),
+.package(url: "https://github.com/govuk-one-login/mobile-ios-networking", from: "5.0.0"),
 ```
 
 2. Add `Networking` as a dependency for your target:
 
 ```swift
 .target(name: "MyTarget", dependencies: [
-    .product(name: "Networking", package: "dcmaw-networking")
+    .product(name: "Networking", package: "mobile-ios-networking")
 ]),
 ```
 
@@ -25,7 +25,7 @@ Or for `MockNetworking`:
 .testTarget(name: "MyTestTarget",
             dependencies: [
                 "MyTarget",
-                .product(name: "MockNetworking", package: "Networking")
+                .product(name: "MockNetworking", package: "mobile-ios-networking")
             ]
 )
 ```
@@ -36,47 +36,65 @@ Or for `MockNetworking`:
 
 ## Networking
 
-The `Networking` module is a unified implementation for networking to ensure that all HTTP requests made from the app are consistently well-formed. It also ensures that requests are pinned (to Amazon Root Certificates) and a user agent is attached.
+The `Networking` module is a unified implementation for networking to ensure that all HTTP requests made from the app are consistently well-formed and have a user agent attached.
 
-Certificate pinning is not recommended in general for mobile applications, given the sensitive nature of our applications, we have decided to add this as an additional layer of protection against man-in-the-middle attacks.
+Certificate pinning is not recommended in general for mobile applications, but given the sensitive nature of our applications we pin certificates as an additional layer of protection against man-in-the-middle attacks.
 
-The iOS validation would need to be set-up in your app codebase Info.plist for devices which are running iOS 14 or later. [The Apple Developer documentation](https://developer.apple.com/news/?id=g9ejcf8y) explains how this is set up. There is no additional setup for devices running iOS 13 or lower, as we have included that in this package.
+This package does not pin certificates itself. Apps configure pinning through `NSAppTransportSecurity` / `NSPinnedDomains` in their `Info.plist`, and it then applies to every `NetworkClient`. [The Apple Developer documentation](https://developer.apple.com/news/?id=g9ejcf8y) explains how this is set up.
 
-> Within Sources/Networking exist the following protocols and Type for enabling the app to make network requests and pin certificates.
+> Within Sources/Networking exist the following protocols and types for enabling the app to make network requests.
 
 ### Protocols
 
 `AppBundle` used to extend `Bundle` to provide an abstraction layer to decouple required properties for use in `UserAgent` struct and in mocks.
 
-`Device` used to extend `Bundle` to provide an abstraction layer to decouple required properties for use in `UserAgent` struct and in mocks.
+`Device` used to extend `ProcessInfo` to provide an abstraction layer to decouple required properties for use in `UserAgent` struct and in mocks.
 
-`SecurityEvaluator` for evaluating server trust and getting certificates
-
+`AuthorizationProvider`, `ClientAttestationProvider` and `DPoPProvider` are implemented by the app to supply an access token, client attestation headers and DPoP headers for requests that need them. See [Providers](#providers).
 
 ### Types
 
 #### NetworkClient
-`NetworkClient` is a class with two public async throwing methods called `makeRequest` and `makeAuthorizedRequest` which handle network requests and return `Data`. 
+`NetworkClient` is an actor that sends network requests. Requests are built with `request(_:)` and sent with `execute()`, see [RequestBuilder](#requestbuilder). It is `Sendable`, so one client can be shared across the app.
 
-`NetworkClient` is initialised with a `URLSessionConfiguration`. It has a `convenience init` that initialises `configuration` with the `.default` singleton on `URLSessionConfiguration` which avoids needing to provide one at initialisation. Responses are cached according to the request's cache policy.
+Create a client with `NetworkClient()`, which uses a new `URLSessionConfiguration.default`, or with `NetworkClient(urlCache:)`. Both accept optional providers. Responses are cached according to the request's cache policy.
 
-For iOS 14 and later, certificates are pinned using `NSAppTransportSecurity`. Earlier versions of iOS use `SSLPinningDelegate` which conforms to `URLSessionDelegate` protocol to handle certificate pinning.
+Every client requires TLS 1.2 or later and adds a `User-Agent` header built from `UserAgent.current`. Certificate pinning is not done in this package. Apps configure it through `NSAppTransportSecurity` / `NSPinnedDomains` in their `Info.plist`.
 
-The signature of the `makeRequest` method is:
-
-```swift
-public func makeRequest(_ request: URLRequest) async throws -> Data
-```
-
-The signature of the `makeAuthorizedRequest` method is:
+`makeRequest` is called by `execute()` and is not meant to be called directly. Its signature is:
 
 ```swift
-public func makeAuthorizedRequest(exchangeRequest: URLRequest,
-                                  scope: String,
-                                  request: URLRequest) async throws -> Data
+public func makeRequest(_ request: NetworkRequest) async throws -> Data
 ```
 
-Both of these methods handle various response types and return or throw errors as appropriate.
+It throws a `ServerError` for a response with a status code outside 200 to 299.
+
+##### Providers
+
+Requests that need an access token, client attestation or DPoP get them from providers that the app implements:
+
+| Builder method | Provider needed |
+|---|---|
+| `withAuthentication(scope:)` | `AuthorizationProvider` |
+| `withClientAttestation()` | `ClientAttestationProvider` |
+| `withDPoP()` | `DPoPProvider` |
+
+Pass providers to the initialiser, or set them later, for example after the user signs in:
+
+```swift
+let client = NetworkClient(clientAttestationProvider: attestationProvider)
+
+// Later
+await client.set(authorizationProvider: authProvider)
+
+// On sign out
+await client.set(authorizationProvider: nil)
+```
+
+The `set` methods return the client, so calls can be chained. Because `NetworkClient` is an actor, every part of the app that holds the client sees the change.
+
+- Set a provider before starting any request that needs it. A request without its provider stops at an `assertionFailure` in Debug builds, and throws a `NetworkClientError` in Release builds.
+- A request uses the providers that were set when it started. Changing a provider does not affect requests already in progress.
 
 ##### Using a custom cache
 
@@ -93,21 +111,24 @@ let client = NetworkClient(urlCache: cache)
 
 Requests use `.useProtocolCachePolicy`, so the server's HTTP caching headers decide whether a stored response is reused or revalidated. Keep a reference to the cache if you need to inspect stored responses without making a request. A disk cache does not store a single response larger than roughly 5% of its `diskCapacity`, so size it well above the largest response you expect.
 
-The `URLSessionConfiguration.tlsMinimumSupportedProtocolVersion` is then set to `.TLSv12` and `.httpAdditionalHeaders` is set like so:
+#### RequestBuilder
+`RequestBuilder` is an actor that builds a `NetworkRequest` and sends it through a `NetworkClientProtocol`. It hides the details of how `NetworkRequest` and the client interact.
+
+Get one from `client.request(_:)`, add what the request needs, then call `execute()`:
 
 ```swift
-configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current]
+let data = try await client.request(urlRequest)
+    .withAuthentication(scope: "scope")
+    .withClientAttestation()
+    .withDPoP()
+    .execute()
 ```
 
-#### SSLPinningDelegate
-`SSLPinningDelegate` class is used for handling certificate pinning in iOS 13 and earlier. In the ``NetworkClient`` initialiser it is called conditionally.
+- `withAuthentication(scope:)` adds an `Authorization: Bearer` header with a token for `scope` from the client's `AuthorizationProvider`.
+- `withClientAttestation()` adds the headers from the client's `ClientAttestationProvider`.
+- `withDPoP()` adds the headers from the client's `DPoPProvider`.
 
-Conforms to: `NSObject`, `URLSessionDelegate`
-
-#### X509CertificateSecurityEvaluator
-`X509CertificateSecurityEvaluator` concrete implementation of `SecurityEvaulator`
-
-Conforms to: `SecurityEvaluator`
+Headers are added when `execute()` runs, not when the builder methods are called. `RequestBuilder(client:request:)` is also public, for clients that implement `NetworkClientProtocol` themselves.
 
 #### UserAgent
 `UserAgent` is a struct encapsulating helpful additional information to be included in HTTP headers when making network requests.
@@ -185,26 +206,44 @@ There is then an extension on `ServerError` which adds a `parameters` dictionary
 
 ### How to use the Network Client
 
-To use the `NetworkClient` first make sure your module or app has a dependency on `Networking` and the file has an import for `Networking`. Then initialise an instance of `NetworkClient` and create a URLRequest. Then make the network request using the `makeRequest` method. 
+To use the `NetworkClient` first make sure your module or app has a dependency on `Networking` and the file has an import for `Networking`. Then create a `NetworkClient` with the providers your requests need, build a request with `request(_:)` and send it with `execute()`.
 
 ```swift
 import Networking
 
+struct TokenProvider: AuthorizationProvider {
+    let tokenStore: TokenStore // your own type
+
+    func fetchToken(withScope scope: String) async throws -> String {
+        try await tokenStore.accessToken(for: scope)
+    }
+}
+
 ...
 
-let client = NetworkClient() // initialised with URLSessionConfiguration.ephemeral
+// Create one client and share it: it is an actor, so it is safe to use from any task.
+let client = NetworkClient() // initialised with a new URLSessionConfiguration.default
 
 ...
 
-let requestURL = baseURL.appendingPathComponent("someURLPath")
-var request = URLRequest(url: requestURL)
+// After the user signs in
+await client.set(authorizationProvider: TokenProvider(tokenStore: tokenStore))
+
+...
+
+var request = URLRequest(url: baseURL.appendingPathComponent("someURLPath"))
 request.httpMethod = "GET"
 
 do {
-    let data = try await client.makeRequest(request)
+    let data = try await client.request(request)
+        .withAuthentication(scope: "someScope")
+        .execute()
     // decode data
+} catch let error as ServerError {
+    // the server responded with a status code outside 200 to 299
+    // error.errorCode is the status code and error.response the response body
 } catch {
-    // handle errors
+    // handle other errors, for example a URLError if the request could not be sent
 }
 ```
 
