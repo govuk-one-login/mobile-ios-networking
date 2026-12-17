@@ -2,27 +2,42 @@ import Foundation
 
 /// NetworkClient
 ///
-/// `NetworkClient` is a class with one public async throwing method called `makeRequest` which handles network requests and returns `Data`.
+/// NetworkClient is an actor that makes network requests through `makeRequest`. Authorization,
+/// client attestation and DPoP providers are set at initialisation or with the `set` methods.
 ///
 ///  NetworkClient wrappers need to extend NetworkClientProtocol so that the execute() on the builder goes through the makeRequest they are implementing.
-public final class NetworkClient: NetworkClientProtocol {
-    public var authorizationProvider: AuthorizationProvider?
-    public var clientAttestationProvider: ClientAttestationProvider?
-    public var dPoPProvider: DPoPProvider?
-    
+public actor NetworkClient: NetworkClientProtocol {
+    private(set) public var authorizationProvider: AuthorizationProvider?
+    private(set) public var clientAttestationProvider: ClientAttestationProvider?
+    private(set) public var dPoPProvider: DPoPProvider?
+
     private let session: URLSession
     
     #if DEBUG
-        var debugSession: URLSession {
+        nonisolated var debugSession: URLSession {
             session
         }
     #endif
     
-    /// Convenience initialiser that uses the `URLSessionConfiguration.default` singleton
-    public convenience init() {
+    /// Convenience initialiser that creates a new `URLSessionConfiguration.default`
+    ///
+    /// - Parameters:
+    ///   - authorizationProvider: Optional authorization provider.
+    ///   - clientAttestationProvider: Optional client attestation provider.
+    ///   - dPoPProvider: Optional DPoP provider.
+    public init(
+        authorizationProvider: AuthorizationProvider? = nil,
+        clientAttestationProvider: ClientAttestationProvider? = nil,
+        dPoPProvider: DPoPProvider? = nil
+    ) {
         let config = URLSessionConfiguration.default
         config.requestCachePolicy = .useProtocolCachePolicy
-        self.init(configuration: config)
+        self.init(
+            configuration: config,
+            authorizationProvider: authorizationProvider,
+            clientAttestationProvider: clientAttestationProvider,
+            dPoPProvider: dPoPProvider
+        )
     }
     
     /// Creates a client that stores responses in the given cache instead of `URLCache.shared`.
@@ -41,49 +56,121 @@ public final class NetworkClient: NetworkClientProtocol {
     ///
     /// - Parameters:
     ///   - urlCache: The cache to store responses in.
-    public convenience init(urlCache: URLCache) {
+    ///   - authorizationProvider: Optional authorization provider.
+    ///   - clientAttestationProvider: Optional client attestation provider.
+    ///   - dPoPProvider: Optional DPoP provider.
+    public init(
+        urlCache: URLCache,
+        authorizationProvider: AuthorizationProvider? = nil,
+        clientAttestationProvider: ClientAttestationProvider? = nil,
+        dPoPProvider: DPoPProvider? = nil
+    ) {
         let config = URLSessionConfiguration.default
         config.requestCachePolicy = .useProtocolCachePolicy
         config.urlCache = urlCache
-        self.init(configuration: config)
+        self.init(
+            configuration: config,
+            authorizationProvider: authorizationProvider,
+            clientAttestationProvider: clientAttestationProvider,
+            dPoPProvider: dPoPProvider
+        )
     }
     
-    /// Initialiser sets the `URLSessionConfiguration` and certificate pinning.
+    /// Creates a client on the given configuration, requiring TLS 1.2 or later.
     ///
-    /// For iOS 14 and later, certificates are pinned using `NSAppTransportSecurity`.
-    /// Earlier versions of iOS use `SSLPinningDelegate` which conforms to `URLSessionDelegate` protocol to handle certificate pinning.
+    /// Certificate pinning is not done here: apps configure it through
+    /// `NSAppTransportSecurity` / `NSPinnedDomains` in their `Info.plist`.
+    ///
+    /// Any `httpAdditionalHeaders` already on `configuration` are kept, and `User-Agent` is added
+    /// to them. A `User-Agent` already in them is kept rather than replaced; matching is case sensitive.
+    ///
+    /// This is `package` rather than `public` so that `MockNetworking` can build a client on a
+    /// mock session, without letting apps pass a configuration of their own.
     ///
     /// - Parameters:
     ///   - configuration: URLSessionConfiguration
-    ///
-    init(configuration: URLSessionConfiguration) {
+    ///   - authorizationProvider: Optional authorization provider.
+    ///   - clientAttestationProvider: Optional client attestation provider.
+    ///   - dPoPProvider: Optional DPoP provider.
+    package init(
+        configuration: URLSessionConfiguration,
+        authorizationProvider: AuthorizationProvider? = nil,
+        clientAttestationProvider: ClientAttestationProvider? = nil,
+        dPoPProvider: DPoPProvider? = nil
+    ) {
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
-        configuration.httpAdditionalHeaders = ["User-Agent": UserAgent().description]
-        #if DEBUG
-        print(configuration.httpAdditionalHeaders!)
-        #endif
-        session = .init(configuration: configuration)
+        if let httpAdditionalHeaders = configuration.httpAdditionalHeaders {
+            configuration.httpAdditionalHeaders = httpAdditionalHeaders.merging(["User-Agent": UserAgent.current.description]) { lhs, _ in lhs}
+        } else {
+            configuration.httpAdditionalHeaders = ["User-Agent": UserAgent.current.description]
+        }
+
+        self.session = .init(configuration: configuration)
+        self.authorizationProvider = authorizationProvider
+        self.clientAttestationProvider = clientAttestationProvider
+        self.dPoPProvider = dPoPProvider
     }
-    
+
+    /// Updates the authorization provider for this client, with no impact on already running requests.
+    ///
+    /// - Parameter authorizationProvider: The new provider, or nil to remove it.
+    /// - Returns: The client, so calls can be chained.
+    @discardableResult public func set(authorizationProvider: AuthorizationProvider?) -> Self {
+        self.authorizationProvider = authorizationProvider
+        return self
+    }
+
+    /// Updates the client attestation provider for this client, with no impact on already running requests.
+    ///
+    /// - Parameter clientAttestationProvider: The new provider, or nil to remove it.
+    /// - Returns: The client, so calls can be chained.
+    @discardableResult public func set(clientAttestationProvider: ClientAttestationProvider?) -> Self {
+        self.clientAttestationProvider = clientAttestationProvider
+        return self
+    }
+
+    /// Updates the DPoP provider for this client, with no impact on already running requests.
+    ///
+    /// - Parameter dPoPProvider: The new provider, or nil to remove it.
+    /// - Returns: The client, so calls can be chained.
+    @discardableResult public func set(dPoPProvider: DPoPProvider?) -> Self {
+        self.dPoPProvider = dPoPProvider
+        return self
+    }
+
     /// `makeRequest` method for making network requests has a single parameter of type `NetworkRequest` and returns `Data`
     ///  Meant to be used through the .execute() function and not to be called directly
+    ///
+    ///  Authorization, client attestation and DPoP providers are read before any work is done to build and execute the
+    ///  request. This guarantees that updates to providers that are made whilst the request is processed do not affect it.
+    ///
+    ///  Requests that require an authorization, client attestation or DPoP provider must not be started before the providers
+    ///  have been assigned.
+    ///
     ///  Example:
-    ///  networkClient.request(URLRequest).withAuthentication().withClientAttestation().withDPoP().execute()
+    ///  try await networkClient.request(URLRequest).withAuthentication().withClientAttestation().withDPoP().execute()
     ///
     /// - Parameters:
     ///   - request: ``NetworkRequest`` for the network request
-    /// - Returns: ``Data`` the response data from the endpoint
+    /// - Returns: The response data from the endpoint.
     public func makeRequest(_ request: NetworkRequest) async throws -> Data {
-        let urlRequest = try await configureRequestHeaders(for: request)
- 
+        // These copy operations are redundant, the intention is to make
+        // it obvious that all providers are copied before any asynchronous
+        // calls.
+        let authorizationProvider = authorizationProvider
+        let clientAttestationProvider = clientAttestationProvider
+        let dPoPProvider = dPoPProvider
+
+        let urlRequest = try await NetworkClient.configureRequestHeaders(
+            for: request,
+            authorizationProvider: authorizationProvider,
+            clientAttestationProvider: clientAttestationProvider,
+            dPoPProvider: dPoPProvider
+        )
+
         let (data, response) = try await session.data(for: urlRequest)
         
         if let httpResponse = response as? HTTPURLResponse {
-            #if DEBUG
-            print("network status code: \(httpResponse.statusCode)")
-            print("absolute path", httpResponse.url?.absoluteString ?? "")
-            print("last path component", httpResponse.url?.pathComponents.last ?? "")
-            #endif
             guard httpResponse.isSuccessful else {
                 throw ServerError(endpoint: urlRequest.url?.pathComponents.last,
                                   errorCode: httpResponse.statusCode,
@@ -94,7 +181,12 @@ public final class NetworkClient: NetworkClientProtocol {
         return data
     }
     
-    private func configureRequestHeaders(for request: NetworkRequest) async throws -> URLRequest {
+    private static func configureRequestHeaders(
+        for request: NetworkRequest,
+        authorizationProvider: AuthorizationProvider?,
+        clientAttestationProvider: ClientAttestationProvider?,
+        dPoPProvider: DPoPProvider?
+    ) async throws -> URLRequest {
         var urlRequest = request.urlRequest
         
         /// Add authorization header if auth scope provided
