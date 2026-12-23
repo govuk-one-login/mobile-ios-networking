@@ -22,7 +22,7 @@ struct UserAgent: CustomStringConvertible, @unchecked Sendable {
     ///  - `darwin` of type `String` and defaults to that returned from `DarwinVersion`
     init(app: AppBundle = Bundle.main,
          deviceModel: String = DeviceModel().description,
-         device: Device = ProcessInfo.processInfo,
+         device: Device = DeviceData(),
          cfapp: AppBundle? = Bundle(identifier: "com.apple.CFNetwork"),
          darwin: String = DarwinVersion().description) {
         self.app = app
