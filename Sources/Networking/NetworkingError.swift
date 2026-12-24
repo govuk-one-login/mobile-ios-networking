@@ -1,6 +1,6 @@
 import GDSUtilities
 
-public struct NetworkingError<Kind: GDSErrorKind>: GDSError {
+public struct NetworkingError<Kind: GDSErrorKind>: GDSError, Sendable {
     public let kind: Kind
     public let reason: String?
     public let endpoint: String?

@@ -1,11 +1,23 @@
+import Foundation
 import UIKit
 
 /// Device
 ///
-/// Extends `Bundle` to provide an abstraction layer to decouple required properties for use in ``UserAgent`` struct and in mocks.
+/// Provides an abstraction layer to decouple required properties for use in ``UserAgent`` struct and in mocks.
 protocol Device {
     var systemName: String { get }
     var systemVersion: String { get }
 }
 
-extension UIDevice: Device { }
+struct DeviceData: Device {
+    nonisolated(unsafe) static var systemName: String { UIDevice.current.systemName }
+    nonisolated(unsafe) static var systemVersion: String { UIDevice.current.systemVersion }
+    
+    let systemName: String
+    let systemVersion: String
+    
+    init() {
+        systemName = Self.systemName
+        systemVersion = Self.systemVersion
+    }
+}
